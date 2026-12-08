@@ -34,6 +34,7 @@ class CollectorService:
         get_rate_limiter(rpm=self.config.collection.rate_limit_rpm)
         self.reddit = RedditCollector(
             rate_limit_rpm=self.config.collection.rate_limit_rpm,
+            arctic_request_delay=self.config.collection.arctic_shift_request_delay,
         )
         self._catalog: Optional[dict] = None
         self._directory: Optional[list[dict]] = None
@@ -672,6 +673,191 @@ class CollectorService:
         total["posts_collected"] += result["posts_collected"]
         total["posts_new"] += result["posts_new"]
         total["comments_collected"] += result["comments_collected"]
+
+    async def _active_subreddit_names(self, session: AsyncSession) -> list[str]:
+        """Enabled subreddits that belong to at least one followed audience."""
+        active_sub_names = (
+            select(audience_subreddits.c.subreddit_name)
+            .join(Audience, Audience.id == audience_subreddits.c.audience_id)
+            .where(Audience.active == True)
+            .distinct()
+        )
+        result = await session.execute(
+            select(MonitoredSubreddit.name)
+            .where(MonitoredSubreddit.enabled == True)
+            .where(MonitoredSubreddit.name.in_(active_sub_names))
+            .order_by(MonitoredSubreddit.name)
+        )
+        return list(result.scalars().all())
+
+    async def ensure_monitored(
+        self,
+        session: AsyncSession,
+        name: str,
+        category: Optional[str] = None,
+    ) -> MonitoredSubreddit:
+        """Return the monitored subreddit, creating it from Arctic Shift info if new.
+
+        Unlike add_subreddit this never fails on a missing info lookup: the
+        archive may know the posts even when subreddit metadata is unavailable.
+        """
+        name = name.lower().removeprefix("r/").strip()
+        subreddit = await session.get(MonitoredSubreddit, name)
+        if subreddit:
+            return subreddit
+
+        info = await self.reddit.get_subreddit_info(name) or {}
+        subreddit = MonitoredSubreddit(
+            name=name,
+            display_name=info.get("display_name") or f"r/{name}",
+            description=info.get("description"),
+            subscribers=info.get("subscribers"),
+            icon_url=info.get("icon_url"),
+            category=category,
+            enabled=True,
+        )
+        session.add(subreddit)
+        await session.flush()
+        logger.info(f"Now monitoring r/{name}")
+        return subreddit
+
+    async def backfill_subreddit(
+        self,
+        subreddit_name: str,
+        days: Optional[int] = None,
+        comment_posts: Optional[int] = None,
+    ) -> dict:
+        """Pull every post from the last `days` days via Arctic Shift and store it.
+
+        Existing posts get their scores and comment counts refreshed, so the
+        same call works as the weekly refresh. Comments are fetched for the
+        `comment_posts` most-discussed posts in the window that have none
+        stored yet. Commits as it goes, so an interrupted run keeps its work.
+        """
+        cfg = self.config.collection
+        days = days if days is not None else cfg.backfill_days
+        comment_posts = comment_posts if comment_posts is not None else cfg.backfill_comment_posts
+        name = subreddit_name.lower().removeprefix("r/").strip()
+        window_start = datetime.now(timezone.utc) - timedelta(days=days)
+
+        posts = await self.reddit.arctic.collect_posts_window(name, window_start)
+
+        stats = {
+            "subreddit": name,
+            "days": days,
+            "posts_collected": 0,
+            "posts_new": 0,
+            "comments_collected": 0,
+            "comment_posts_fetched": 0,
+            "oldest_post": None,
+            "newest_post": None,
+        }
+        if posts:
+            dates = [p.created_utc for p in posts if p.created_utc]
+            stats["oldest_post"] = min(dates).isoformat()
+            stats["newest_post"] = max(dates).isoformat()
+
+        # Rank threads for comment fetching before the posts join a session.
+        post_ids = [
+            p.id
+            for p in sorted(
+                (p for p in posts if p.num_comments > 0),
+                key=lambda p: (p.num_comments, p.score),
+                reverse=True,
+            )
+        ]
+
+        async with async_session_maker() as session:
+            await self.ensure_monitored(session, name)
+            saved = await self._save_posts_to_db(session, name, posts, include_comments=False)
+            stats["posts_collected"] = saved["posts_collected"]
+            stats["posts_new"] = saved["posts_new"]
+            await self._record_subscriber_snapshot(session, name)
+            await session.commit()
+
+        if comment_posts <= 0 or not posts:
+            return stats
+
+        # Comments for the most-discussed threads that don't have any stored yet.
+        async with async_session_maker() as session:
+            have = set(
+                (
+                    await session.execute(
+                        select(Comment.post_id)
+                        .where(Comment.post_id.in_(post_ids))
+                        .distinct()
+                    )
+                ).scalars().all()
+            ) if post_ids else set()
+
+        targets = [pid for pid in post_ids if pid not in have][:comment_posts]
+        for i, post_id in enumerate(targets, start=1):
+            comments = await self.reddit.collect_comments(
+                post_id,
+                name,
+                limit=cfg.max_comments_per_post,
+                max_depth=cfg.max_comment_depth,
+                include_nested=True,
+            )
+            async with async_session_maker() as session:
+                for comment in comments:
+                    if not await session.get(Comment, comment.id):
+                        session.add(comment)
+                        stats["comments_collected"] += 1
+                await session.commit()
+            stats["comment_posts_fetched"] += 1
+            if i % 10 == 0:
+                logger.info(f"Backfill r/{name}: comments for {i}/{len(targets)} threads")
+
+        logger.info(
+            f"Backfill r/{name}: {stats['posts_collected']} posts "
+            f"({stats['posts_new']} new) over {days} days, "
+            f"{stats['comments_collected']} comments from {stats['comment_posts_fetched']} threads"
+        )
+        return stats
+
+    async def backfill_all(
+        self,
+        subreddits: Optional[list[str]] = None,
+        days: Optional[int] = None,
+        comment_posts: Optional[int] = None,
+    ) -> dict:
+        """Backfill the given subreddits, or every followed one if none are given.
+
+        One subreddit failing does not stop the rest; failures are listed in
+        `errors`.
+        """
+        if subreddits is None:
+            async with async_session_maker() as session:
+                subreddits = await self._active_subreddit_names(session)
+
+        total = {
+            "subreddits_processed": 0,
+            "posts_collected": 0,
+            "posts_new": 0,
+            "comments_collected": 0,
+            "per_subreddit": [],
+            "errors": [],
+        }
+        for name in subreddits:
+            try:
+                result = await self.backfill_subreddit(name, days, comment_posts)
+            except Exception as e:
+                logger.error(f"Backfill failed for r/{name}: {e}")
+                total["errors"].append({"subreddit": name, "error": str(e)})
+                continue
+            total["subreddits_processed"] += 1
+            total["posts_collected"] += result["posts_collected"]
+            total["posts_new"] += result["posts_new"]
+            total["comments_collected"] += result["comments_collected"]
+            total["per_subreddit"].append(result)
+
+        logger.info(
+            f"Backfill complete: {total['subreddits_processed']} subreddits, "
+            f"{total['posts_new']} new posts, {total['comments_collected']} comments, "
+            f"{len(total['errors'])} errors"
+        )
+        return total
 
     async def seed_collection(self) -> dict:
         """

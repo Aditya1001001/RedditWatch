@@ -150,6 +150,51 @@ async def trigger_collection(
     return task_info.to_dict()
 
 
+@router.post("/backfill")
+async def trigger_backfill(
+    days: Optional[int] = Query(
+        default=None, ge=1, le=365,
+        description="Days of history to pull per subreddit (default: collection.backfill_days, 90)",
+    ),
+    subreddits: Optional[str] = Query(
+        default=None,
+        description="Comma-separated subreddit names. Default: every subreddit in a followed audience.",
+    ),
+    comment_posts: Optional[int] = Query(
+        default=None, ge=0, le=500,
+        description="Most-discussed posts per subreddit to fetch comments for",
+    ),
+):
+    """
+    Pull a full window of history per subreddit from Arctic Shift.
+
+    This is the main way data arrives. Re-running it refreshes scores for posts
+    already stored, so it doubles as the weekly refresh.
+
+    Returns immediately with a task_id. Poll /task/{task_id} for progress.
+    """
+    tracker = get_task_tracker()
+    active = tracker.get_active_task("collection")
+    if active:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A collection task is already running (task_id: {active.task_id})",
+        )
+
+    names = None
+    if subreddits:
+        names = [n.strip().lower().removeprefix("r/") for n in subreddits.split(",") if n.strip()]
+
+    task_info = tracker.create_task("collection")
+    collector = get_collector()
+
+    async def _run_backfill():
+        return await collector.backfill_all(names, days=days, comment_posts=comment_posts)
+
+    tracker.run_background(task_info, _run_backfill())
+    return task_info.to_dict()
+
+
 @router.post("/seed")
 async def trigger_seed_collection():
     """

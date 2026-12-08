@@ -14,7 +14,7 @@ FastAPI backend
     |     posts, comments, audiences, signals, themes, subscriber snapshots
     |
     |-- Reddit collection
-    |     public Reddit JSON, RSS fallback, Arctic Shift fallback
+    |     Arctic Shift archive (primary, 90-day backfill), Reddit JSON/RSS fallback
     |
     |-- LLM analysis
     |     Ollama by default, optional Claude/OpenAI-compatible providers
@@ -66,7 +66,11 @@ FastAPI backend
 - `backend/app/collectors/arctic_shift.py`
 - `backend/app/services/collector.py`
 
-Collection is sequential by default to keep Reddit rate limits predictable. It collects from followed audiences only, uses public Reddit endpoints first, and falls back when Reddit blocks or returns empty responses.
+Arctic Shift is the primary source for posts, comments and subreddit info. Reddit closed logged-out JSON in May 2026 and RSS on 13 Nov 2026, and closes its public API in March 2027, so the Reddit endpoints remain only as fallbacks.
+
+The main way data arrives is a historical backfill: every post from the last 90 days per subreddit (`collection.backfill_days`), paged oldest-first by timestamp, plus comment trees for the most-discussed threads (`collection.backfill_comment_posts`). Re-running it refreshes scores for stored posts, so it doubles as the weekly refresh. Run it with `scripts/backfill.py` or `POST /api/collect/backfill`.
+
+Collection is sequential and paced (`collection.arctic_shift_request_delay`), with retries and backoff when Arctic Shift asks clients to slow down. Without explicit subreddits it covers followed audiences only.
 
 ### Analysis
 

@@ -1,16 +1,21 @@
-"""Reddit data collector using HTTP requests (no API key required)."""
+"""Reddit data collector (no API key required).
+
+Arctic Shift is the primary source for posts, comments and subreddit info.
+Reddit's own JSON and RSS endpoints remain only as fallbacks: logged-out JSON
+has returned 403 since May 2026 and RSS stopped on 13 Nov 2026.
+"""
 
 import asyncio
 import logging
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from xml.etree import ElementTree
 
 import httpx
 
-from app.collectors.arctic_shift import ArcticShiftCollector
+from app.collectors.arctic_shift import ArcticShiftCollector, ArcticShiftError
 from app.models import Comment, Post
 from app.services.rate_limiter import get_rate_limiter
 
@@ -27,18 +32,23 @@ USER_AGENTS = [
 
 class RedditCollector:
     """
-    Collects posts and comments from Reddit using HTTP requests.
+    Collects posts and comments, from Arctic Shift first.
 
-    Uses old.reddit.com JSON endpoints which don't require API authentication.
-    Falls back to RSS feeds or HTML scraping if rate limited.
+    Falls back to old.reddit.com JSON and RSS endpoints when Arctic Shift
+    returns nothing.
     """
 
-    def __init__(self, rate_limit_rpm: float = 8.0):
+    def __init__(self, rate_limit_rpm: float = 8.0, arctic_request_delay: float = 1.0):
         self.base_url = "https://old.reddit.com"
         self.timeout = 30.0
         self._client: Optional[httpx.AsyncClient] = None
         self._rate_limiter = get_rate_limiter(rpm=rate_limit_rpm)
-        self._arctic = ArcticShiftCollector()
+        self._arctic = ArcticShiftCollector(request_delay=arctic_request_delay)
+
+    @property
+    def arctic(self) -> ArcticShiftCollector:
+        """The Arctic Shift collector, for time-window backfills."""
+        return self._arctic
 
     def _get_headers(self) -> dict:
         """Get request headers with random user agent."""
@@ -77,7 +87,13 @@ class RedditCollector:
         return response
 
     async def test_connection(self) -> dict:
-        """Test if we can reach Reddit."""
+        """Test if we can reach the data source (Arctic Shift, then Reddit)."""
+        try:
+            if await self._arctic.collect_posts("test", limit=1, sort="new"):
+                return {"success": True, "message": "Arctic Shift connection successful"}
+        except Exception as e:
+            logger.warning(f"Arctic Shift connection test failed: {e}")
+
         try:
             response = await self._request(
                 f"{self.base_url}/r/test.json",
@@ -95,7 +111,11 @@ class RedditCollector:
             return {"success": False, "message": f"Connection failed: {str(e)}"}
 
     async def get_subreddit_info(self, subreddit_name: str) -> Optional[dict]:
-        """Get information about a subreddit."""
+        """Get information about a subreddit: Arctic Shift first, then Reddit."""
+        info = await self._arctic.get_subreddit_info(subreddit_name)
+        if info:
+            return info
+
         try:
             response = await self._request(
                 f"{self.base_url}/r/{subreddit_name}/about.json",
@@ -284,7 +304,10 @@ class RedditCollector:
         time_filter: Optional[str] = None,
     ) -> list[Post]:
         """
-        Collect posts from a subreddit using JSON endpoint (single page).
+        Collect one page of posts from a subreddit.
+
+        Arctic Shift first; Reddit's JSON and RSS endpoints are kept only as
+        fallbacks while they still answer anywhere.
 
         Args:
             subreddit_name: Name of subreddit (without r/)
@@ -298,18 +321,15 @@ class RedditCollector:
         posts = []
 
         try:
-            # Try JSON endpoint first
-            posts = await self._collect_posts_json(subreddit_name, limit, sort, time_filter)
+            posts = await self._arctic.collect_posts(subreddit_name, limit, sort, time_filter)
 
             if not posts:
-                # Fall back to RSS if JSON fails
+                logger.warning(f"Arctic Shift empty for r/{subreddit_name}, trying Reddit JSON")
+                posts = await self._collect_posts_json(subreddit_name, limit, sort, time_filter)
+
+            if not posts:
                 logger.warning(f"JSON failed for r/{subreddit_name}, trying RSS")
                 posts = await self._collect_posts_rss(subreddit_name, limit)
-
-            if not posts:
-                # Fall back to Arctic Shift if Reddit is fully blocked
-                logger.warning(f"Reddit blocked for r/{subreddit_name}, trying Arctic Shift")
-                posts = await self._arctic.collect_posts(subreddit_name, limit, sort, time_filter)
 
         except Exception as e:
             logger.error(f"Failed to collect posts from r/{subreddit_name}: {e}")
@@ -552,6 +572,20 @@ class RedditCollector:
             else:
                 sort_configs = always[:modes_per_run]
 
+        # Arctic Shift first: one complete time window replaces the sort-mode
+        # crawl. Defaults to the last 30 days when no since_date is given.
+        window_start = since_date or (datetime.now(timezone.utc) - timedelta(days=30))
+        if window_start.tzinfo is None:
+            window_start = window_start.replace(tzinfo=timezone.utc)
+        try:
+            arctic_posts = await self._arctic.collect_posts_window(subreddit_name, window_start)
+        except ArcticShiftError as e:
+            logger.error(f"Arctic Shift deep collect failed for r/{subreddit_name}: {e}")
+            arctic_posts = []
+        if arctic_posts:
+            return arctic_posts
+
+        logger.warning(f"Arctic Shift empty for deep collect r/{subreddit_name}, trying Reddit")
         seen_ids: set[str] = set()
         unique_posts: list[Post] = []
 
@@ -581,11 +615,6 @@ class RedditCollector:
                 f"Deep collect r/{subreddit_name} [{label}]: "
                 f"{len(posts)} total, {new_count} new unique"
             )
-
-        # Fall back to Arctic Shift if Reddit returned nothing (likely 403 blocked)
-        if not unique_posts:
-            logger.warning(f"Reddit blocked for deep collect r/{subreddit_name}, trying Arctic Shift")
-            unique_posts = await self._arctic.collect_posts_deep(subreddit_name)
 
         logger.info(
             f"Deep collection complete for r/{subreddit_name}: "
@@ -767,6 +796,20 @@ class RedditCollector:
             List of Comment model instances with depth information
         """
         comments = []
+
+        try:
+            tree = await self._arctic.fetch_comment_tree(post_id, limit=limit)
+        except ArcticShiftError as e:
+            logger.warning(f"Arctic Shift comments failed for {post_id}: {e}")
+            tree = []
+        if tree:
+            return self._extract_comments_recursive(
+                tree,
+                post_id,
+                depth=0,
+                max_depth=max_depth if include_nested else 0,
+                limit=limit,
+            )
 
         url = f"{self.base_url}/r/{subreddit_name}/comments/{post_id}.json"
         params = {"limit": limit, "sort": "top", "depth": max_depth + 1 if include_nested else 1}

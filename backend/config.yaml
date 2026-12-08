@@ -64,6 +64,11 @@ collection:
   comment_min_score: 5        # Only fetch comments for posts above this score
   comments_per_collection: 3  # Max posts to fetch comments for per subreddit
 
+  # Historical backfill via Arctic Shift (primary data path)
+  backfill_days: 90               # Days of history per subreddit
+  backfill_comment_posts: 50      # Most-discussed posts per subreddit to fetch comments for
+  arctic_shift_request_delay: 1.0 # Seconds between Arctic Shift requests
+
   # Scheduling
   auto_schedule: false
 

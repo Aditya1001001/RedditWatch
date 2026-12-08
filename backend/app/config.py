@@ -84,6 +84,11 @@ class CollectionConfig(BaseModel):
     comment_min_score: int = 5  # Only fetch comments for posts above this score
     comments_per_collection: int = 3  # Max comment-fetches per subreddit per run
 
+    # Historical backfill (Arctic Shift): the main way data arrives
+    backfill_days: int = 90  # Window of history to pull per subreddit
+    backfill_comment_posts: int = 50  # Most-discussed posts per subreddit to fetch comments for
+    arctic_shift_request_delay: float = 1.0  # Seconds between Arctic Shift requests
+
     # Regular collection sort modes (fetch both "hot" and "new" by default)
     regular_sort_modes: list[str] = Field(default_factory=lambda: ["hot", "new"])
 
