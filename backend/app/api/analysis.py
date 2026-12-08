@@ -36,6 +36,115 @@ async def resolve_audience_subreddits(
 router = APIRouter()
 
 
+def _signal_text(insight: Insight) -> str:
+    """Text used for deterministic demo pattern mapping."""
+    return " ".join(
+        part or ""
+        for part in (
+            insight.theme_key,
+            insight.title,
+            insight.description,
+            insight.quote,
+        )
+    ).lower()
+
+
+def derive_signal_pattern(insight: Insight) -> dict:
+    """Derive a readable cross-subreddit pattern without changing stored themes."""
+    text = _signal_text(insight)
+
+    if insight.type == "pain_point":
+        if any(term in text for term in (
+            "weed", "weeds", "weeding", "creeping charlie", "invasive",
+            "virginia waterleaf", "ostrich fern", "suckers",
+        )):
+            return {
+                "pattern_key": "weed_invasive_control",
+                "pattern_label": "Weed and invasive plant control",
+                "pattern_reason": "Complaints about invasive growth, weeds, and yard/garden control.",
+            }
+        if any(term in text for term in ("frost", "cold", "weather", "freeze")):
+            return {
+                "pattern_key": "frost_weather_damage",
+                "pattern_label": "Frost and weather damage",
+                "pattern_reason": "Losses and uncertainty caused by weather exposure.",
+            }
+        if any(term in text for term in ("drought", "irrigation", "watering", "underwatering", "manual watering")):
+            return {
+                "pattern_key": "watering_irrigation_failures",
+                "pattern_label": "Watering and irrigation failures",
+                "pattern_reason": "Problems keeping plants alive through watering and irrigation.",
+            }
+        if any(term in text for term in ("soil", "clay", "compost", "manure", "drainage", "sandy")):
+            return {
+                "pattern_key": "soil_drainage_problems",
+                "pattern_label": "Soil and drainage problems",
+                "pattern_reason": "Problems with soil quality, drainage, and amendments.",
+            }
+        if any(term in text for term in ("squirrel", "rat", "rats", "mealy", "bug", "pest")):
+            return {
+                "pattern_key": "pests_animal_damage",
+                "pattern_label": "Pests and animal damage",
+                "pattern_reason": "Plants damaged by pests, animals, and infestations.",
+            }
+
+    if insight.type == "advice_request":
+        if any(term in text for term in (
+            "water", "watering", "soil", "care", "tips", "advice", "help",
+            "survive", "repot", "nutrition", "plant food", "propagation",
+            "hydroponic", "germinate", "what should i do",
+        )):
+            return {
+                "pattern_key": "plant_care_watering_guidance",
+                "pattern_label": "Plant care and watering guidance",
+                "pattern_reason": "People asking how to keep plants healthy across care, water, soil, and timing.",
+            }
+        if any(term in text for term in ("seed", "brand", "pepper", "vegetable", "planting", "strategy")):
+            return {
+                "pattern_key": "vegetable_garden_planning",
+                "pattern_label": "Vegetable garden planning",
+                "pattern_reason": "Planning questions about seeds, planting choices, and growing strategy.",
+            }
+
+    if insight.type in {"opportunity", "idea"}:
+        return {
+            "pattern_key": "tool_workflow_opportunities",
+            "pattern_label": "Tool and workflow opportunities",
+            "pattern_reason": "Ideas and gaps where a better tool or workflow could help.",
+        }
+
+    fallback = (insight.theme_key or "uncategorized").strip().lower()
+    weak = {"", "general", "null", "none", "unknown", "lowercase_underscore_theme"}
+    if fallback in weak:
+        fallback = f"{insight.type}_uncategorized"
+    return {
+        "pattern_key": fallback,
+        "pattern_label": _display_pattern_label(fallback),
+        "pattern_reason": "Signals grouped by similar source language.",
+    }
+
+
+def _display_pattern_label(pattern_key: str) -> str:
+    labels = {
+        "pain_point_uncategorized": "Other pain points",
+        "advice_request_uncategorized": "Other advice requests",
+        "solution_request_uncategorized": "Other solution requests",
+        "product_mention_uncategorized": "Other product mentions",
+        "money_talk_uncategorized": "Other pricing discussions",
+        "low_maintenance_vegetable": "Vegetable gardening",
+        "irrigation_issues": "Irrigation and drought",
+        "compost_and_manure_issues": "Soil and compost issues",
+        "gardening_advice": "Gardening advice",
+        "repotting_delay": "Repotting delays",
+        "repotting_timing": "Repotting timing",
+        "watering_techniques": "Watering techniques",
+        "watering_schedule_advice": "Watering schedules",
+    }
+    if pattern_key in labels:
+        return labels[pattern_key]
+    return pattern_key.replace("_", " ").title()
+
+
 class AnalysisResult(BaseModel):
     """Analysis run result."""
     posts_analyzed: int
@@ -61,10 +170,14 @@ class InsightResponse(BaseModel):
     post_id: str
     type: str
     theme_key: str
+    pattern_key: str
+    pattern_label: str
+    pattern_reason: Optional[str] = None
     title: str
     description: str
     quote: Optional[str] = None
     quote_author: Optional[str] = None
+    quote_score: Optional[int] = None
     permalink: Optional[str] = None
     intensity_score: Optional[int] = None
     product_name: Optional[str] = None
@@ -182,6 +295,7 @@ async def get_themes(
 @router.get("/insights", response_model=list[InsightResponse])
 async def get_insights(
     theme_key: Optional[str] = None,
+    pattern_key: Optional[str] = None,
     type: Optional[str] = Query(default=None, alias="type"),
     sort: Optional[str] = Query(default=None, description="Sort by: engagement, date, intensity"),
     limit: int = Query(default=50, ge=1, le=200),
@@ -199,21 +313,32 @@ async def get_insights(
         session,
         theme_key=theme_key,
         insight_type=type,
-        limit=limit,
+        limit=200 if pattern_key else limit,
         sort_by=sort,
         subreddit_names=sub_names,
     )
+    if pattern_key:
+        insights = [
+            insight for insight in insights
+            if derive_signal_pattern(insight)["pattern_key"] == pattern_key
+        ][:limit]
 
-    return [
-        InsightResponse(
+    responses = []
+    for i in insights:
+        pattern = derive_signal_pattern(i)
+        responses.append(InsightResponse(
             id=i.id,
             post_id=i.post_id,
             type=i.type,
             theme_key=i.theme_key,
+            pattern_key=pattern["pattern_key"],
+            pattern_label=pattern["pattern_label"],
+            pattern_reason=pattern["pattern_reason"],
             title=i.title,
             description=i.description,
             quote=i.quote,
             quote_author=i.quote_author,
+            quote_score=i.quote_score,
             permalink=i.permalink,
             intensity_score=i.intensity_score,
             product_name=i.product_name,
@@ -226,9 +351,8 @@ async def get_insights(
             post_num_comments=i.post.num_comments if i.post else None,
             post_created_utc=i.post.created_utc.isoformat() if i.post and i.post.created_utc else None,
             post_reddit_url=('https://reddit.com' + i.post.permalink) if i.post and i.post.permalink else None,
-        )
-        for i in insights
-    ]
+        ))
+    return responses
 
 
 @router.get("/status")
@@ -316,16 +440,48 @@ async def get_insights_type_breakdown(
     """Get breakdown of topics and subreddits for a specific insight type."""
     sub_names = await resolve_audience_subreddits(session, audience_id, subreddits)
 
-    # Topics breakdown
-    topics_q = (
-        select(Insight.theme_key, func.count(Insight.id).label("cnt"))
+    # Derived pattern breakdown for user-facing demo/readout labels.
+    insights_q = (
+        select(Insight)
+        .join(Post)
         .where(Insight.type == type)
     )
     if sub_names is not None:
-        topics_q = topics_q.join(Post).where(Post.subreddit.in_(sub_names))
-    topics_q = topics_q.group_by(Insight.theme_key).order_by(func.count(Insight.id).desc()).limit(20)
-    topics_result = await session.execute(topics_q)
-    topics = [{"theme_key": row.theme_key, "count": row.cnt} for row in topics_result]
+        insights_q = insights_q.where(Post.subreddit.in_(sub_names))
+    insights_result = await session.execute(insights_q)
+    insights = list(insights_result.scalars().unique().all())
+
+    topic_map: dict[str, dict] = {}
+    for insight in insights:
+        pattern = derive_signal_pattern(insight)
+        key = pattern["pattern_key"]
+        entry = topic_map.setdefault(
+            key,
+            {
+                "theme_key": key,
+                "pattern_key": key,
+                "pattern_label": pattern["pattern_label"],
+                "pattern_reason": pattern["pattern_reason"],
+                "count": 0,
+                "subreddits": set(),
+            },
+        )
+        entry["count"] += 1
+        if insight.post:
+            entry["subreddits"].add(insight.post.subreddit)
+
+    topics = sorted(
+        (
+            {
+                **entry,
+                "subreddit_count": len(entry["subreddits"]),
+                "subreddits": sorted(entry["subreddits"]),
+            }
+            for entry in topic_map.values()
+        ),
+        key=lambda t: (t["subreddit_count"], t["count"]),
+        reverse=True,
+    )[:20]
 
     # Subreddits breakdown
     subs_q = (

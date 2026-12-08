@@ -65,15 +65,15 @@ collection:
   comments_per_collection: 3  # Max posts to fetch comments for per subreddit
 
   # Scheduling
-  auto_schedule: true
+  auto_schedule: false
 
   # Startup catch-up: auto-collect when data is stale on app start
-  collect_on_startup: true
+  collect_on_startup: false
   stale_threshold_hours: 6
 
 # Analysis settings
 analysis:
-  auto_analyze: true
+  auto_analyze: false
   batch_size: 50
   min_score_threshold: 10  # Focus on posts with real engagement
 

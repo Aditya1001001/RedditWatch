@@ -226,3 +226,40 @@ async def test_analyze_post_indexes_persisted_insight_id(
     search_service.add_insights_batch.assert_called_once()
     indexed_batch = search_service.add_insights_batch.call_args.args[0]
     assert indexed_batch[0]["id"] == insights[0].id
+
+
+@pytest.mark.asyncio
+async def test_analyze_post_links_comment_backed_quote_to_comment(
+    db_session, sample_post, sample_comments, mock_llm, monkeypatch
+):
+    """Comment-backed signals should preserve direct comment evidence."""
+    mock_llm.generate_json.return_value = {
+        "category": "pain_point",
+        "insights": [
+            {
+                "type": "pain_point",
+                "theme_key": "onboarding_friction",
+                "title": "Onboarding is hurting activation",
+                "description": "Users sign up and do not return.",
+                "quote": "Users sign up and never come back",
+                "quote_author": "commenter2",
+                "intensity_score": 75,
+            }
+        ],
+    }
+
+    analyzer = AnalyzerService()
+    analyzer._llm = mock_llm
+
+    search_service = MagicMock()
+    monkeypatch.setattr(
+        "app.services.search.get_search_service",
+        lambda: search_service,
+    )
+
+    insights = await analyzer.analyze_post(db_session, sample_post)
+
+    assert len(insights) == 1
+    assert insights[0].comment_id == "comment2"
+    assert insights[0].quote_score == 18
+    assert insights[0].permalink == "/r/saas/comments/test123/whats_the_hardest_part/comment2/"

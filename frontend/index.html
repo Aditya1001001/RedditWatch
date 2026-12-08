@@ -384,7 +384,7 @@
                         </div>
 
                         <!-- Browse all posts button -->
-                        <button @click="insightTypeFilter = selectedThemeType; selectedTheme = null; loadInsightsList(); selectedThemeType = null"
+                        <button @click="insightTypeFilter = selectedThemeType; selectedTheme = null; selectedPattern = null; loadInsightsList(); selectedThemeType = null"
                                 class="text-accent hover:text-accent-light text-sm font-semibold transition-colors duration-150">
                             Browse all signals →
                         </button>
@@ -393,9 +393,9 @@
                         <div x-show="themeDetailSummary[selectedThemeType]?.topics?.length > 0">
                             <h4 class="text-sm font-semibold text-text-muted uppercase tracking-wider mb-2">Related Topics</h4>
                             <div class="flex flex-wrap gap-1.5">
-                                <template x-for="t in (themeDetailSummary[selectedThemeType]?.topics || []).slice(0, 10)" :key="t.theme_key">
+                                <template x-for="t in (themeDetailSummary[selectedThemeType]?.topics || []).slice(0, 10)" :key="t.pattern_key || t.theme_key">
                                     <span class="bg-surface-3 text-text-secondary text-sm px-2.5 py-1.5 rounded capitalize"
-                                          x-text="t.theme_key.replace(/_/g, ' ') + ' (' + t.count + ')'"></span>
+                                          x-text="(t.pattern_label || displayThemeLabel(t.theme_key)) + ' (' + t.count + ')'"></span>
                                 </template>
                             </div>
                         </div>
@@ -422,22 +422,23 @@
                             Loading patterns…
                         </div>
                         <div x-show="!themePatternsLoading" class="space-y-2">
-                            <template x-for="pattern in themePatterns.slice(0, 15)" :key="pattern.theme_key">
+                            <template x-for="pattern in themePatterns.slice(0, 15)" :key="pattern.pattern_key">
                                 <div class="border border-border rounded-lg p-3 cursor-pointer hover:border-accent/40 transition-colors duration-150"
-                                     @click="expandedPattern = expandedPattern === pattern.theme_key ? null : pattern.theme_key">
+                                     @click="expandedPattern = expandedPattern === pattern.pattern_key ? null : pattern.pattern_key">
                                     <div class="flex items-center justify-between mb-1.5">
                                         <div class="flex items-center gap-2">
                                             <span class="text-xs font-bold tabular-nums text-accent bg-accent-subtle px-1.5 py-0.5 rounded" x-text="pattern.count"></span>
-                                            <span class="text-sm font-medium capitalize" x-text="pattern.theme_key.replace(/_/g, ' ')"></span>
+                                            <span class="text-sm font-medium" x-text="pattern.pattern_label"></span>
                                         </div>
                                         <div class="flex items-center gap-2">
-                                            <svg class="w-4 h-4 text-text-muted transition-transform duration-200" :class="expandedPattern === pattern.theme_key ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <span x-show="pattern.subreddit_count > 1" class="text-[11px] text-accent bg-accent-subtle px-1.5 py-0.5 rounded" x-text="pattern.subreddit_count + ' subreddits'"></span>
+                                            <svg class="w-4 h-4 text-text-muted transition-transform duration-200" :class="expandedPattern === pattern.pattern_key ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
                                             </svg>
                                         </div>
                                     </div>
                                     <!-- Collapsed: truncated titles -->
-                                    <div x-show="expandedPattern !== pattern.theme_key" class="space-y-0.5 ml-8">
+                                    <div x-show="expandedPattern !== pattern.pattern_key" class="space-y-0.5 ml-8">
                                         <template x-for="item in pattern.items.slice(0, 3)" :key="item.id">
                                             <p class="text-xs text-text-secondary truncate" x-text="'· ' + item.title"></p>
                                         </template>
@@ -446,10 +447,14 @@
                                            x-text="'+ ' + (pattern.items.length - 3) + ' more'"></p>
                                     </div>
                                     <!-- Expanded: post cards -->
-                                    <div x-show="expandedPattern === pattern.theme_key" x-transition class="mt-3 space-y-2">
+                                    <div x-show="expandedPattern === pattern.pattern_key" x-transition class="mt-3 space-y-2">
+                                        <button @click.stop="selectPattern(pattern.pattern_key, selectedThemeType)"
+                                                class="text-xs font-semibold text-accent hover:text-accent-light transition-colors duration-150">
+                                            Show these signals →
+                                        </button>
                                         <template x-for="item in pattern.items.slice(0, 5)" :key="item.id">
                                             <div class="bg-surface-2 border border-border rounded-lg p-3" @click.stop>
-                                                <a :href="item.post_reddit_url || item.permalink" target="_blank" rel="noopener"
+                                                <a :href="item.permalink ? 'https://reddit.com' + item.permalink : item.post_reddit_url" target="_blank" rel="noopener"
                                                    class="text-sm font-medium text-accent hover:text-accent-light leading-snug block"
                                                    x-text="item.post_title || item.title"></a>
                                                 <p x-show="item.post_body_snippet" class="text-xs text-text-muted mt-1.5 leading-relaxed"
@@ -1233,7 +1238,7 @@
                     </div>
                     <div class="grid grid-cols-1 lg:grid-cols-3">
                         <template x-for="card in primaryFindingCards()" :key="card.key">
-                            <button @click="insightTypeFilter = card.key; selectedTheme = null; loadInsightsList()"
+                            <button @click="insightTypeFilter = card.key; selectedTheme = null; selectedPattern = null; loadInsightsList()"
                                     class="text-left px-5 py-4 border-t lg:border-t-0 lg:border-l first:border-l-0 border-border/70 hover:bg-surface-2 transition-colors duration-150">
                                 <p class="text-[11px] uppercase tracking-wider text-text-muted mb-1" x-text="card.label"></p>
                                 <p class="text-2xl font-bold tabular-nums mb-1" :class="card.color" x-text="card.count"></p>
@@ -1247,7 +1252,7 @@
                             <template x-if="topTheme()">
                                 <button @click="selectTheme(topTheme().theme_key)"
                                         class="text-left w-full bg-surface-2 hover:bg-surface-3 rounded-lg px-4 py-3 transition-colors duration-150">
-                                    <p class="text-sm font-semibold text-text-primary capitalize" x-text="topTheme().theme_key.replace(/_/g, ' ')"></p>
+                                    <p class="text-sm font-semibold text-text-primary" x-text="displayThemeLabel(topTheme().theme_key)"></p>
                                     <p class="text-xs text-text-muted mt-1" x-text="topTheme().count + ' related signals'"></p>
                                 </button>
                             </template>
@@ -1272,40 +1277,47 @@
                 </div>
 
                 <!-- ── D. Signal Type Cards ── -->
-                <div class="grid grid-cols-2 lg:grid-cols-3 gap-3">
-                    <template x-for="it in insightTypeConfig" :key="it.key">
-                        <div @click="selectThemeType(it.key)"
-                             class="border border-border rounded-lg overflow-hidden cursor-pointer hover:border-accent/40 transition-all duration-150 group"
-                             :class="{ 'opacity-50': analysisStatus.insights_by_type && !(analysisStatus.insights_by_type[it.key]) }">
-                            <div class="h-[3px]"
-                                 :class="{
-                                     'bg-insight-pain': it.key === 'pain_point',
-                                     'bg-insight-solution': it.key === 'solution_request',
-                                     'bg-insight-advice': it.key === 'advice_request',
-                                     'bg-insight-opportunity': it.key === 'opportunity',
-                                     'bg-insight-idea': it.key === 'idea',
-                                     'bg-insight-product': it.key === 'product_mention',
-                                     'bg-insight-money': it.key === 'money_talk',
-                                 }"></div>
-                            <div class="p-4">
-                                <div class="flex items-center justify-between mb-1.5">
-                                    <span class="text-sm font-medium group-hover:text-accent transition-colors duration-150" x-text="it.label"></span>
-                                    <span class="text-lg tabular-nums font-bold"
-                                          :class="{
-                                              'text-insight-pain': it.key === 'pain_point',
-                                              'text-insight-solution': it.key === 'solution_request',
-                                              'text-insight-advice': it.key === 'advice_request',
-                                              'text-insight-opportunity': it.key === 'opportunity',
-                                              'text-insight-idea': it.key === 'idea',
-                                              'text-insight-product': it.key === 'product_mention',
-                                              'text-insight-money': it.key === 'money_talk',
-                                          }"
-                                          x-text="analysisStatus.insights_by_type?.[it.key] || 0"></span>
+                <div class="space-y-3">
+                    <div>
+                        <h3 class="text-xs font-semibold text-text-secondary uppercase tracking-wider">Signal categories</h3>
+                        <p class="text-xs text-text-muted mt-1">Open a category for readable patterns, common topics, and representative source evidence.</p>
+                    </div>
+                    <div class="grid grid-cols-2 lg:grid-cols-3 gap-3">
+                        <template x-for="it in insightTypeConfig" :key="it.key">
+                            <div @click="selectThemeType(it.key)"
+                                 class="border border-border rounded-lg overflow-hidden cursor-pointer hover:border-accent/40 transition-all duration-150 group"
+                                 :class="{ 'opacity-50': analysisStatus.insights_by_type && !signalTypeCount(it.key) }">
+                                <div class="h-[3px]"
+                                     :class="{
+                                         'bg-insight-pain': it.key === 'pain_point',
+                                         'bg-insight-solution': it.key === 'solution_request',
+                                         'bg-insight-advice': it.key === 'advice_request',
+                                         'bg-insight-opportunity': it.key === 'opportunity',
+                                         'bg-insight-idea': it.key === 'idea',
+                                         'bg-insight-product': it.key === 'product_mention',
+                                         'bg-insight-money': it.key === 'money_talk',
+                                     }"></div>
+                                <div class="p-4">
+                                    <div class="flex items-center justify-between mb-1.5">
+                                        <span class="text-sm font-medium group-hover:text-accent transition-colors duration-150" x-text="it.label"></span>
+                                        <span class="text-lg tabular-nums font-bold"
+                                              :class="{
+                                                  'text-insight-pain': it.key === 'pain_point',
+                                                  'text-insight-solution': it.key === 'solution_request',
+                                                  'text-insight-advice': it.key === 'advice_request',
+                                                  'text-insight-opportunity': it.key === 'opportunity',
+                                                  'text-insight-idea': it.key === 'idea',
+                                                  'text-insight-product': it.key === 'product_mention',
+                                                  'text-insight-money': it.key === 'money_talk',
+                                              }"
+                                              x-text="signalTypeCount(it.key)"></span>
+                                    </div>
+                                    <p class="text-xs text-text-muted leading-relaxed" x-text="it.desc"></p>
+                                    <p class="text-xs font-semibold text-accent mt-3">Open readout →</p>
                                 </div>
-                                <p class="text-xs text-text-muted" x-text="it.desc"></p>
                             </div>
-                        </div>
-                    </template>
+                        </template>
+                    </div>
                 </div>
 
                 <!-- ── E. Topics (collapsible) ── -->
@@ -1327,7 +1339,7 @@
                                             ? 'bg-accent text-surface-0'
                                             : 'bg-surface-2 text-text-secondary hover:text-text-primary hover:bg-surface-3'"
                                         class="px-3 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150">
-                                    <span class="capitalize" x-text="theme.theme_key.replace(/_/g, ' ')"></span>
+                                    <span x-text="displayThemeLabel(theme.theme_key)"></span>
                                     <span class="ml-1 opacity-70 tabular-nums" x-text="theme.count"></span>
                                 </button>
                             </template>
@@ -1345,27 +1357,28 @@
                 <div class="space-y-4">
                     <!-- Type filter pills -->
                     <div class="flex flex-wrap gap-1.5">
-                        <span class="text-xs text-text-muted mr-1 py-1">Filter:</span>
+                        <span class="text-xs text-text-muted mr-1 py-1">Filter signal list:</span>
                         <button @click="insightTypeFilter = null; loadInsightsList()"
                                 :class="!insightTypeFilter ? 'bg-accent text-surface-0' : 'bg-surface-2 text-text-secondary'"
-                                class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors duration-150">All</button>
+                                class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors duration-150">All signals</button>
                         <template x-for="it in insightTypeConfig" :key="it.key">
                             <button @click="insightTypeFilter = (insightTypeFilter === it.key ? null : it.key); loadInsightsList()"
                                     :class="insightTypeFilter === it.key ? 'bg-accent text-surface-0' : 'bg-surface-2 text-text-secondary'"
                                     class="px-2.5 py-1 rounded-md text-xs font-medium transition-colors duration-150"
-                                    x-text="it.label"></button>
+                                    x-text="filterLabel(it.key)"></button>
                         </template>
                     </div>
 
                     <!-- Filtered heading -->
                     <div class="flex items-baseline gap-3">
                         <h2 class="text-sm font-semibold text-text-secondary uppercase tracking-wider">
-                            <span x-show="selectedTheme" x-text="'Topic: ' + (selectedTheme || '').replace(/_/g, ' ')"></span>
-                            <span x-show="!selectedTheme && insightTypeFilter" x-text="getThemeTypeLabel(insightTypeFilter)"></span>
-                            <span x-show="!selectedTheme && !insightTypeFilter">All Signals</span>
+                            <span x-show="selectedPattern" x-text="'Pattern: ' + selectedPatternLabel"></span>
+                            <span x-show="!selectedPattern && selectedTheme" x-text="'Topic: ' + displayThemeLabel(selectedTheme)"></span>
+                            <span x-show="!selectedPattern && !selectedTheme && insightTypeFilter" x-text="getThemeTypeLabel(insightTypeFilter)"></span>
+                            <span x-show="!selectedPattern && !selectedTheme && !insightTypeFilter">All Signals</span>
                         </h2>
-                        <button x-show="selectedTheme || insightTypeFilter"
-                                @click="selectedTheme = null; insightTypeFilter = null; loadInsightsList()"
+                        <button x-show="selectedPattern || selectedTheme || insightTypeFilter"
+                                @click="selectedPattern = null; selectedPatternLabel = ''; selectedTheme = null; insightTypeFilter = null; loadInsightsList()"
                                 class="text-xs text-text-muted hover:text-accent transition-colors duration-150">
                             Clear filter
                         </button>
@@ -1443,10 +1456,10 @@
                                         }" class="px-2 py-0.5 rounded text-xs font-medium" x-text="getThemeTypeLabel(insight.type)"></span>
                                         <span class="font-semibold text-sm text-text-primary" x-text="insight.title"></span>
                                     </div>
-                                    <div x-show="insight.post_score != null" class="flex items-center gap-3 text-xs text-text-secondary shrink-0 tabular-nums">
+                                    <div x-show="insight.quote_score != null || insight.post_score != null" class="flex items-center gap-3 text-xs text-text-secondary shrink-0 tabular-nums">
                                         <span class="flex items-center gap-1">
                                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7"/></svg>
-                                            <span x-text="insight.post_score || 0"></span>
+                                            <span x-text="insight.quote_score ?? insight.post_score ?? 0"></span>
                                         </span>
                                         <span class="flex items-center gap-1">
                                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z"/></svg>
@@ -1484,16 +1497,12 @@
                                 <!-- Footer -->
                                 <div class="flex flex-wrap justify-between items-center gap-3 text-xs pt-2">
                                     <div class="flex flex-wrap items-center gap-2">
-                                        <span class="text-text-muted capitalize bg-surface-2 px-2 py-0.5 rounded" x-text="insight.theme_key.replace(/_/g, ' ')"></span>
+                                        <span class="text-text-muted bg-surface-2 px-2 py-0.5 rounded" x-text="insight.pattern_label || displayThemeLabel(insight.theme_key)"></span>
                                         <span x-show="insight.subreddit" class="text-text-muted">
                                             r/<span x-text="insight.subreddit"></span>
                                         </span>
-                                        <span x-show="insight.post_score != null" class="text-text-muted tabular-nums">
-                                            <span x-text="insight.post_score || 0"></span> pts ·
-                                            <span x-text="insight.post_num_comments || 0"></span> comments
-                                        </span>
                                     </div>
-                                    <a :href="'https://reddit.com' + insight.permalink" target="_blank"
+                                    <a :href="insight.permalink ? 'https://reddit.com' + insight.permalink : insight.post_reddit_url" target="_blank"
                                        class="text-text-muted hover:text-accent transition-colors duration-150">
                                         View source →
                                     </a>
@@ -1683,6 +1692,8 @@
                 consolidating: false,
                 insightsList: [],
                 selectedTheme: null,
+                selectedPattern: null,
+                selectedPatternLabel: '',
                 insightTypeFilter: null,
                 insightsLimit: 10,
                 _analysisPolling: false,
@@ -1725,13 +1736,12 @@
 
                 // Signal type configuration for three-column layout
                 insightTypeConfig: [
-                    { key: 'pain_point', label: 'Pain Signals', desc: 'Repeated frustrations and blockers' },
-                    { key: 'solution_request', label: 'Demand Signals', desc: 'People seeking tools or workflows' },
-                    { key: 'advice_request', label: 'Advice Signals', desc: 'People asking for recommendations' },
-                    { key: 'opportunity', label: 'Opportunity Signals', desc: 'Market gaps and openings' },
-                    { key: 'idea', label: 'Idea Signals', desc: 'Suggested tools or workflows' },
+                    { key: 'pain_point', label: 'Pain Points', desc: 'Repeated frustrations and blockers' },
+                    { key: 'solution_request', label: 'Solution Requests', desc: 'People seeking tools or workflows' },
+                    { key: 'advice_request', label: 'Advice Requests', desc: 'People asking for recommendations' },
                     { key: 'product_mention', label: 'Product Mentions', desc: 'Products being discussed' },
-                    { key: 'money_talk', label: 'Pricing Signals', desc: 'Pricing and spending discussions' },
+                    { key: 'opportunity', label: 'Opportunities', desc: 'Market gaps, ideas, and openings' },
+                    { key: 'money_talk', label: 'Pricing & Spend', desc: 'Pricing and spending discussions' },
                 ],
 
                 async init() {
@@ -2007,6 +2017,8 @@
                     const aud = this.audiences.find(a => a.id === id);
                     this.activeAudienceSubreddits = aud ? aud.subreddit_names : [];
                     this.selectedTheme = null;
+                    this.selectedPattern = null;
+                    this.selectedPatternLabel = '';
                     this.insightTypeFilter = null;
                     this.selectedThemeType = null;
                     this.showAddSubToAudience = false;
@@ -2036,6 +2048,8 @@
                     this.activeAudienceId = null;
                     this.activeAudienceSubreddits = [];
                     this.selectedTheme = null;
+                    this.selectedPattern = null;
+                    this.selectedPatternLabel = '';
                     this.insightTypeFilter = null;
                     this.selectedThemeType = null;
                     this.showAddSubToAudience = false;
@@ -2569,6 +2583,7 @@
                     try {
                         const params = new URLSearchParams();
                         if (this.selectedTheme) params.set('theme_key', this.selectedTheme);
+                        if (this.selectedPattern) params.set('pattern_key', this.selectedPattern);
                         if (this.insightTypeFilter) params.set('type', this.insightTypeFilter);
                         params.set('limit', String(this.insightsLimit));
                         this.audienceParam(params);
@@ -2588,17 +2603,17 @@
                     const cards = [
                         {
                             key: 'pain_point',
-                            label: 'Pain signals',
+                            label: 'Pain points',
                             count: counts.pain_point || 0,
                             color: 'text-insight-pain',
                             detail: 'Frustrations, blockers, and repeated complaints.',
                         },
                         {
                             key: 'solution_request',
-                            label: 'Solution demand',
-                            count: (counts.solution_request || 0) + (counts.advice_request || 0),
+                            label: 'Solution requests',
+                            count: counts.solution_request || 0,
                             color: 'text-insight-solution',
-                            detail: 'People asking for tools, workflows, or recommendations.',
+                            detail: 'People asking for tools or workflows.',
                         },
                         {
                             key: 'product_mention',
@@ -2609,6 +2624,14 @@
                         },
                     ];
                     return cards;
+                },
+
+                signalTypeCount(type) {
+                    const counts = this.analysisStatus.insights_by_type || {};
+                    if (type === 'opportunity') {
+                        return (counts.opportunity || 0) + (counts.idea || 0);
+                    }
+                    return counts[type] || 0;
                 },
 
                 topTheme() {
@@ -2645,7 +2668,19 @@
 
                 async selectTheme(themeKey) {
                     this.selectedTheme = themeKey;
+                    this.selectedPattern = null;
+                    this.selectedPatternLabel = '';
                     if (themeKey) this.insightTypeFilter = null;
+                    await this.loadInsightsList();
+                },
+
+                async selectPattern(patternKey, type = null) {
+                    this.selectedPattern = patternKey;
+                    const pattern = this.themePatterns.find(p => p.pattern_key === patternKey);
+                    this.selectedPatternLabel = pattern?.pattern_label || this.displayThemeLabel(patternKey);
+                    this.selectedTheme = null;
+                    if (type) this.insightTypeFilter = type;
+                    this.selectedThemeType = null;
                     await this.loadInsightsList();
                 },
 
@@ -2778,19 +2813,31 @@
                         this.audienceParam(params);
                         const res = await fetch('/api/analyze/insights?' + params);
                         const insights = await res.json();
-                        // Group by theme_key
+                        // Group by derived pattern, not raw LLM theme labels.
                         const groups = {};
                         for (const i of insights) {
-                            if (!groups[i.theme_key]) groups[i.theme_key] = [];
-                            groups[i.theme_key].push(i);
+                            const key = i.pattern_key || i.theme_key;
+                            if (!groups[key]) groups[key] = {
+                                pattern_key: key,
+                                pattern_label: i.pattern_label || this.displayThemeLabel(i.theme_key),
+                                pattern_reason: i.pattern_reason || '',
+                                items: [],
+                                subreddits: new Set(),
+                            };
+                            groups[key].items.push(i);
+                            if (i.subreddit) groups[key].subreddits.add(i.subreddit);
                         }
-                        this.themePatterns = Object.entries(groups)
-                            .map(([key, items]) => ({
-                                theme_key: key,
-                                count: items.length,
-                                items: items,
+                        this.themePatterns = Object.values(groups)
+                            .map(pattern => ({
+                                pattern_key: pattern.pattern_key,
+                                pattern_label: pattern.pattern_label,
+                                pattern_reason: pattern.pattern_reason,
+                                count: pattern.items.length,
+                                subreddit_count: pattern.subreddits.size,
+                                subreddits: Array.from(pattern.subreddits),
+                                items: pattern.items,
                             }))
-                            .sort((a, b) => b.count - a.count);
+                            .sort((a, b) => (b.subreddit_count - a.subreddit_count) || (b.count - a.count));
                     } catch (e) {
                         this.themePatterns = [];
                     }
@@ -2807,6 +2854,44 @@
                 getThemeTypeLabel(type) {
                     const cfg = this.insightTypeConfig.find(c => c.key === type);
                     return cfg ? cfg.label : type.replace(/_/g, ' ');
+                },
+
+                filterLabel(type) {
+                    const labels = {
+                        pain_point: 'Show pain points',
+                        solution_request: 'Show requests',
+                        advice_request: 'Show advice',
+                        opportunity: 'Show opportunities',
+                        product_mention: 'Show products',
+                        money_talk: 'Show pricing',
+                    };
+                    return labels[type] || this.getThemeTypeLabel(type);
+                },
+
+                displayThemeLabel(themeKey) {
+                    if (!themeKey) return 'Uncategorized signals';
+
+                    const normalized = String(themeKey).trim().toLowerCase();
+                    const labels = {
+                        general: 'Mixed market signals',
+                        null: 'Uncategorized signals',
+                        unknown: 'Uncategorized signals',
+                        none: 'Uncategorized signals',
+                        lowercase_underscore_theme: 'Uncategorized signals',
+                        low_maintenance_vegetable: 'Vegetable gardening',
+                        irrigation_issues: 'Irrigation and drought',
+                        compost_and_manure_issues: 'Soil and compost issues',
+                        gardening_advice: 'Gardening advice',
+                        repotting_delay: 'Repotting delays',
+                        repotting_timing: 'Repotting timing',
+                        watering_techniques: 'Watering techniques',
+                    };
+
+                    if (labels[normalized]) return labels[normalized];
+
+                    return normalized
+                        .replace(/_/g, ' ')
+                        .replace(/\b\w/g, char => char.toUpperCase());
                 },
 
                 // ── Ask methods ──

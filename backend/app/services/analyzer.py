@@ -250,6 +250,81 @@ def _validate_quote(quote: str, source_chunks: list[str], threshold: float = 0.7
     return False
 
 
+def _clean_author(author: Optional[str]) -> str:
+    """Normalize Reddit usernames for source matching."""
+    if not author:
+        return ""
+    return author.strip().removeprefix("u/").removeprefix("/u/").lower()
+
+
+def _quote_in_text(quote: Optional[str], text: Optional[str]) -> bool:
+    if not quote or not text:
+        return False
+    return quote.lower() in text.lower()
+
+
+def _comment_permalink(post: Post, comment: Comment) -> Optional[str]:
+    """Build a direct Reddit comment permalink from the parent post permalink."""
+    if not post.permalink:
+        return None
+    return f"{post.permalink.rstrip('/')}/{comment.id}/"
+
+
+def _resolve_quote_source(
+    item: InsightData,
+    post: Post,
+    comments: list[Comment],
+) -> tuple[Optional[str], Optional[str], Optional[int]]:
+    """Find the source object for a quote.
+
+    Returns `(comment_id, permalink, quote_score)`. Post-backed quotes have
+    `comment_id=None`; comment-backed quotes link directly to the comment.
+    """
+    if not item.quote:
+        return None, post.permalink, post.score
+
+    quote_author = _clean_author(item.quote_author)
+
+    matching_comments = [
+        comment
+        for comment in comments
+        if _quote_in_text(item.quote, comment.body)
+    ]
+
+    if quote_author:
+        author_match = next(
+            (
+                comment
+                for comment in matching_comments
+                if _clean_author(comment.author) == quote_author
+            ),
+            None,
+        )
+        if author_match:
+            return author_match.id, _comment_permalink(post, author_match), author_match.score
+
+    if matching_comments:
+        best_comment = max(matching_comments, key=lambda comment: comment.score or 0)
+        return best_comment.id, _comment_permalink(post, best_comment), best_comment.score
+
+    if _quote_in_text(item.quote, post.title) or _quote_in_text(item.quote, post.body):
+        return None, post.permalink, post.score
+
+    return None, post.permalink, post.score
+
+
+def _evidence_adjusted_signal_strength(item: InsightData, quote_score: Optional[int]) -> int:
+    """Keep LLM severity primary while letting quote engagement break ties."""
+    strength = item.intensity_score
+    if quote_score is None:
+        return strength
+    if quote_score >= 50:
+        return min(100, strength + 5)
+    if quote_score <= 1:
+        return max(0, strength - 5)
+    return strength
+
+
 SELF_PROMO_RE = re.compile(
     r"\b(i|we)\s+(built|made|created|launched|shipped|released)\b|"
     r"\b(check\s+out|try\s+my|feedback\s+on\s+my|beta\s+test|early\s+access)\b",
@@ -471,16 +546,23 @@ class AnalyzerService:
 
             # Extract insights from validated output
             for item in validated.insights:
+                comment_id, source_permalink, quote_score = _resolve_quote_source(
+                    item,
+                    post,
+                    [*top_comments, *reply_map.values()],
+                )
                 insight = Insight(
                     post_id=post.id,
+                    comment_id=comment_id,
                     type=item.type,
                     theme_key=item.theme_key,
                     title=item.title,
                     description=item.description,
                     quote=item.quote,
                     quote_author=item.quote_author,
-                    permalink=post.permalink,
-                    intensity_score=item.intensity_score,
+                    quote_score=quote_score,
+                    permalink=source_permalink,
+                    intensity_score=_evidence_adjusted_signal_strength(item, quote_score),
                     product_name=item.product_name,
                     sentiment=item.sentiment,
                     llm_provider=llm.name,
@@ -740,14 +822,26 @@ class AnalyzerService:
 
         # Apply sorting
         if sort_by == "engagement":
-            query = query.order_by(Post.score.desc())
+            query = query.order_by(
+                func.coalesce(Insight.quote_score, Post.score).desc(),
+                Insight.intensity_score.desc().nullslast(),
+                Post.score.desc(),
+            )
         elif sort_by == "intensity":
-            query = query.order_by(Insight.intensity_score.desc().nullslast())
+            query = query.order_by(
+                Insight.intensity_score.desc().nullslast(),
+                func.coalesce(Insight.quote_score, Post.score).desc(),
+                Post.score.desc(),
+            )
         elif sort_by == "date":
             query = query.order_by(Insight.created_at.desc())
         else:
-            # Default: sort by post engagement (real community signal)
-            query = query.order_by(Post.score.desc())
+            # Default: strongest source-backed signals first, with evidence engagement as a tiebreaker.
+            query = query.order_by(
+                Insight.intensity_score.desc().nullslast(),
+                func.coalesce(Insight.quote_score, Post.score).desc(),
+                Post.score.desc(),
+            )
 
         if theme_key:
             query = query.where(Insight.theme_key == theme_key)
