@@ -27,7 +27,8 @@ BASE_URL = "https://arctic-shift.photon-reddit.com/api"
 # Seconds to wait between requests. Arctic Shift answers "Timeout. Maybe slow
 # down a bit" when pushed, so stay polite by default.
 DEFAULT_REQUEST_DELAY = 1.0
-MAX_RETRIES = 4
+MAX_RETRIES = 6
+MAX_BACKOFF = 60.0
 PAGE_SIZE = 100
 
 
@@ -112,7 +113,7 @@ class ArcticShiftCollector:
                         f"{path} HTTP {response.status_code}: {response.text[:200]}"
                     )
 
-            backoff = 2 ** attempt * max(self.request_delay, 0.5)
+            backoff = min(2 ** attempt * max(self.request_delay, 2.0), MAX_BACKOFF)
             logger.warning(
                 f"Arctic Shift {path} attempt {attempt + 1} failed ({last_error}); "
                 f"retrying in {backoff:.1f}s"

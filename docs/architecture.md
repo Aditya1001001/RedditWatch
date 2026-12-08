@@ -68,7 +68,7 @@ FastAPI backend
 
 Arctic Shift is the primary source for posts, comments and subreddit info. Reddit closed logged-out JSON in May 2026 and RSS on 13 Nov 2026, and closes its public API in March 2027, so the Reddit endpoints remain only as fallbacks.
 
-The main way data arrives is a historical backfill: every post from the last 90 days per subreddit (`collection.backfill_days`), paged oldest-first by timestamp, plus comment trees for the most-discussed threads (`collection.backfill_comment_posts`). Re-running it refreshes scores for stored posts, so it doubles as the weekly refresh. Run it with `scripts/backfill.py` or `POST /api/collect/backfill`.
+The main way data arrives is a historical backfill: every post from the last 90 days per subreddit (`collection.backfill_days`), pulled oldest-first in 7-day slices (`collection.backfill_slice_days`) that are saved as they land, plus comment trees for the most-discussed threads (`collection.backfill_comment_posts`). Re-running it refreshes scores for stored posts, so it doubles as the weekly refresh. Run it with `scripts/backfill.py` or `POST /api/collect/backfill`.
 
 Collection is sequential and paced (`collection.arctic_shift_request_delay`), with retries and backoff when Arctic Shift asks clients to slow down. Without explicit subreddits it covers followed audiences only.
 

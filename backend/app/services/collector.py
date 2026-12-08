@@ -738,9 +738,9 @@ class CollectorService:
         days = days if days is not None else cfg.backfill_days
         comment_posts = comment_posts if comment_posts is not None else cfg.backfill_comment_posts
         name = subreddit_name.lower().removeprefix("r/").strip()
-        window_start = datetime.now(timezone.utc) - timedelta(days=days)
-
-        posts = await self.reddit.arctic.collect_posts_window(name, window_start)
+        now = datetime.now(timezone.utc)
+        window_start = now - timedelta(days=days)
+        slice_days = max(1, cfg.backfill_slice_days)
 
         stats = {
             "subreddit": name,
@@ -751,31 +751,67 @@ class CollectorService:
             "comment_posts_fetched": 0,
             "oldest_post": None,
             "newest_post": None,
+            "failed_slices": [],
         }
-        if posts:
-            dates = [p.created_utc for p in posts if p.created_utc]
-            stats["oldest_post"] = min(dates).isoformat()
-            stats["newest_post"] = max(dates).isoformat()
-
-        # Rank threads for comment fetching before the posts join a session.
-        post_ids = [
-            p.id
-            for p in sorted(
-                (p for p in posts if p.num_comments > 0),
-                key=lambda p: (p.num_comments, p.score),
-                reverse=True,
-            )
-        ]
 
         async with async_session_maker() as session:
             await self.ensure_monitored(session, name)
-            saved = await self._save_posts_to_db(session, name, posts, include_comments=False)
-            stats["posts_collected"] = saved["posts_collected"]
-            stats["posts_new"] = saved["posts_new"]
+            await session.commit()
+
+        # Pull the window in bounded slices. Bounded queries are cheaper for the
+        # archive, and saving each slice as it lands means one failing slice
+        # costs only that slice; a re-run fills it in.
+        ranked: list[tuple[int, int, str]] = []  # (num_comments, score, id)
+        oldest: Optional[datetime] = None
+        newest: Optional[datetime] = None
+        slice_start = window_start
+        while slice_start < now:
+            slice_end = min(slice_start + timedelta(days=slice_days), now)
+            try:
+                posts = await self.reddit.arctic.collect_posts_window(
+                    name, slice_start, before=slice_end
+                )
+            except Exception as e:
+                logger.error(
+                    f"Backfill r/{name}: slice {slice_start:%Y-%m-%d} to "
+                    f"{slice_end:%Y-%m-%d} failed: {e}"
+                )
+                stats["failed_slices"].append({
+                    "start": slice_start.isoformat(),
+                    "end": slice_end.isoformat(),
+                    "error": str(e),
+                })
+                slice_start = slice_end
+                continue
+
+            for post in posts:
+                if post.num_comments > 0:
+                    ranked.append((post.num_comments, post.score, post.id))
+                if post.created_utc:
+                    oldest = min(oldest, post.created_utc) if oldest else post.created_utc
+                    newest = max(newest, post.created_utc) if newest else post.created_utc
+
+            async with async_session_maker() as session:
+                saved = await self._save_posts_to_db(session, name, posts, include_comments=False)
+                await session.commit()
+            stats["posts_collected"] += saved["posts_collected"]
+            stats["posts_new"] += saved["posts_new"]
+            slice_start = slice_end
+
+        stats["oldest_post"] = oldest.isoformat() if oldest else None
+        stats["newest_post"] = newest.isoformat() if newest else None
+
+        async with async_session_maker() as session:
             await self._record_subscriber_snapshot(session, name)
             await session.commit()
 
-        if comment_posts <= 0 or not posts:
+        if stats["posts_collected"] == 0 and stats["failed_slices"]:
+            raise RuntimeError(
+                f"every slice failed for r/{name}: {stats['failed_slices'][-1]['error']}"
+            )
+
+        post_ids = list(dict.fromkeys(pid for _, _, pid in sorted(ranked, reverse=True)))
+        if comment_posts <= 0 or not post_ids:
             return stats
 
         # Comments for the most-discussed threads that don't have any stored yet.
@@ -788,7 +824,7 @@ class CollectorService:
                         .distinct()
                     )
                 ).scalars().all()
-            ) if post_ids else set()
+            )
 
         targets = [pid for pid in post_ids if pid not in have][:comment_posts]
         for i, post_id in enumerate(targets, start=1):
@@ -813,6 +849,7 @@ class CollectorService:
             f"Backfill r/{name}: {stats['posts_collected']} posts "
             f"({stats['posts_new']} new) over {days} days, "
             f"{stats['comments_collected']} comments from {stats['comment_posts_fetched']} threads"
+            + (f", {len(stats['failed_slices'])} failed slices" if stats["failed_slices"] else "")
         )
         return stats
 

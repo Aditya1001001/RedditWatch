@@ -87,6 +87,7 @@ class CollectionConfig(BaseModel):
     # Historical backfill (Arctic Shift): the main way data arrives
     backfill_days: int = 90  # Window of history to pull per subreddit
     backfill_comment_posts: int = 50  # Most-discussed posts per subreddit to fetch comments for
+    backfill_slice_days: int = 7  # Pull the window in slices this long, saving each as it lands
     arctic_shift_request_delay: float = 1.0  # Seconds between Arctic Shift requests
 
     # Regular collection sort modes (fetch both "hot" and "new" by default)

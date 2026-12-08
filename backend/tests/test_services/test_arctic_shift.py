@@ -223,12 +223,16 @@ async def test_backfill_stores_window_and_comments_for_busiest_threads(db_engine
     service = CollectorService(Config())
     arctic = service.reddit.arctic
 
+    raw = [
+        _post("old", now - 40 * 86400, num_comments=2),
+        _post("quiet", now - 100, num_comments=0),
+        _post("busy", now - 90, num_comments=40),
+        _post("mid", now - 80, num_comments=5),
+    ]
+
     async def window(name, after, before=None, max_posts=None):
-        return [
-            arctic._parse_post(_post("quiet", now - 100, num_comments=0), name),
-            arctic._parse_post(_post("busy", now - 90, num_comments=40), name),
-            arctic._parse_post(_post("mid", now - 80, num_comments=5), name),
-        ]
+        lo, hi = after.timestamp(), (before or datetime.now(timezone.utc)).timestamp()
+        return [arctic._parse_post(r, name) for r in raw if lo < r["created_utc"] <= hi]
 
     async def info(name):
         return {"display_name": "r/SaaS", "subscribers": 10, "description": "", "icon_url": None}
@@ -247,10 +251,11 @@ async def test_backfill_stores_window_and_comments_for_busiest_threads(db_engine
 
     stats = await service.backfill_subreddit("r/SaaS", days=90, comment_posts=1)
 
-    assert stats["posts_new"] == 3
+    assert stats["posts_new"] == 4
+    assert stats["failed_slices"] == []
     assert fetched == ["busy"]  # only the most-discussed thread, within the budget
     async with session_maker() as session:
-        assert (await session.execute(select(func.count(Post.id)))).scalar() == 3
+        assert (await session.execute(select(func.count(Post.id)))).scalar() == 4
         assert (await session.execute(select(func.count(Comment.id)))).scalar() == 1
         sub = await session.get(MonitoredSubreddit, "saas")
         assert sub is not None and sub.last_collected is not None
@@ -259,3 +264,41 @@ async def test_backfill_stores_window_and_comments_for_busiest_threads(db_engine
     stats = await service.backfill_subreddit("saas", days=90, comment_posts=1)
     assert stats["posts_new"] == 0
     assert fetched == ["busy", "mid"]
+
+
+async def test_backfill_keeps_good_slices_when_one_fails(db_engine, monkeypatch):
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.config import Config
+    from app.models import Post
+    from app.services import collector as collector_module
+    from app.services.collector import CollectorService
+
+    session_maker = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr(collector_module, "async_session_maker", session_maker)
+
+    service = CollectorService(Config())
+    arctic = service.reddit.arctic
+    calls = {"n": 0}
+
+    async def window(name, after, before=None, max_posts=None):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ArcticShiftError("posts/search failed after 6 attempts: HTTP 422 query timeout")
+        ts = int(after.timestamp()) + 60
+        return [arctic._parse_post(_post(f"p{calls['n']}", ts, num_comments=0), name)]
+
+    async def info(name):
+        return None
+
+    monkeypatch.setattr(arctic, "collect_posts_window", window)
+    monkeypatch.setattr(service.reddit, "get_subreddit_info", info)
+
+    stats = await service.backfill_subreddit("saas", days=21, comment_posts=0)
+
+    assert calls["n"] == 3  # three 7-day slices
+    assert stats["posts_new"] == 2
+    assert len(stats["failed_slices"]) == 1
+    async with session_maker() as session:
+        assert (await session.execute(select(func.count(Post.id)))).scalar() == 2
