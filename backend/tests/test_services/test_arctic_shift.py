@@ -96,6 +96,34 @@ async def test_get_retries_on_in_body_timeout_then_succeeds():
     assert data[0]["id"] == "a"
 
 
+async def test_get_retries_422_query_timeout():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(422, json={"data": None, "error": "Timeout. Maybe slow down a bit"})
+        return httpx.Response(200, json={"data": [_post("a", 100)]})
+
+    collector = _collector_with_transport(handler)
+    data = await collector._get("posts/search", {"subreddit": "SaaS"})
+    assert calls["n"] == 2
+    assert data[0]["id"] == "a"
+
+
+async def test_get_does_not_retry_other_client_errors():
+    calls = {"n": 0}
+
+    def handler(request):
+        calls["n"] += 1
+        return httpx.Response(400, json={"error": "Invalid parameter"})
+
+    collector = _collector_with_transport(handler)
+    with pytest.raises(ArcticShiftError):
+        await collector._get("posts/search", {"subreddit": "SaaS"})
+    assert calls["n"] == 1
+
+
 async def test_get_raises_after_retries_run_out():
     def handler(request):
         return httpx.Response(503)

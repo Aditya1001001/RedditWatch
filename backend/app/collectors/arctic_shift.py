@@ -35,6 +35,15 @@ class ArcticShiftError(Exception):
     """Arctic Shift could not answer after retries."""
 
 
+def _is_query_timeout(response: httpx.Response) -> bool:
+    """True when Arctic Shift reports its own query timeout in the body."""
+    try:
+        error = response.json().get("error") or ""
+    except ValueError:
+        return False
+    return "timeout" in str(error).lower()
+
+
 class ArcticShiftCollector:
     """Collects posts, comments and subreddit info from the Arctic Shift API."""
 
@@ -93,8 +102,15 @@ class ArcticShiftCollector:
                     reset = response.headers.get("x-ratelimit-reset")
                     if response.status_code == 429 and reset and reset.isdigit():
                         await asyncio.sleep(min(int(reset), 60))
+                elif _is_query_timeout(response):
+                    # A cold query that runs too long comes back as 422 with
+                    # {"error": "Timeout. Maybe slow down a bit"}; it usually
+                    # succeeds on retry once the archive has warmed up.
+                    last_error = f"HTTP {response.status_code} query timeout"
                 else:
-                    raise ArcticShiftError(f"{path} HTTP {response.status_code}")
+                    raise ArcticShiftError(
+                        f"{path} HTTP {response.status_code}: {response.text[:200]}"
+                    )
 
             backoff = 2 ** attempt * max(self.request_delay, 0.5)
             logger.warning(
